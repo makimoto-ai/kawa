@@ -115,7 +115,7 @@ Recommended polling behaviour:
 - Stop when status is `succeeded` or `failed`.
 - Keep polling for at least 20 minutes before treating a job as stuck. After
   an hour with no traffic, the models shut down to save cost, and the next job
-  waits while they start: about 5 minutes for a transcription and about 7 for
+  waits while they start: about 2 minutes for a transcription and about 4 for
   a summary or tags. The job stays `queued` or `processing` meanwhile and
   finishes on its own. Later jobs run at normal speed.
 - Treat `401` as missing, expired, or revoked credentials.

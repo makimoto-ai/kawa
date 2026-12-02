@@ -120,7 +120,7 @@ Diarisation is currently stereo-only: the pipeline splits the two channels (left
 
 ### Processing Time After an Idle Period
 
-After an hour with no traffic, the models shut down to save cost. The next job starts them again, which takes about 5 minutes for a transcription and about 7 for a summary or tags. The job is not lost: it stays `queued` or `processing` and finishes on its own, and later jobs run at normal speed. Keep polling for at least 20 minutes before treating a job as stuck (see the [polling guidance](walkthrough.md) and the [FAQ](../faq.md)).
+After an hour with no traffic, the models shut down to save cost. The next job starts them again, which takes about 2 minutes for a transcription and about 4 for a summary or tags. The job is not lost: it stays `queued` or `processing` and finishes on its own, and later jobs run at normal speed. Keep polling for at least 20 minutes before treating a job as stuck (see the [polling guidance](walkthrough.md) and the [FAQ](../faq.md)).
 
 ---
 
