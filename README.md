@@ -23,7 +23,7 @@
 
 ## 🚀 Get started
 
-1. **Create an account** at [makimoto.ai](https://makimoto.ai). Every account includes a **free monthly allowance of 1,000 minutes**.
+1. **Create an account** at [makimoto.ai](https://makimoto.ai). Every account includes **1,000 free minutes** of audio.
 2. **Generate an API key** from the dashboard.
 3. **Try it**, three ways:
    - 🖥️ **In your browser** with the [playground](demo): pick a sample, submit, read the transcript.
