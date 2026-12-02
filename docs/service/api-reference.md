@@ -93,7 +93,7 @@ Every error response carries this same envelope: a machine-readable `code` and `
 | Formats | MP3 and WAV only | `415 Unsupported Media Type` |
 | Maximum file size | 15 MB through [`POST /v1/uploads`](#post-v1uploads); about 4 MB for a file sent in the request itself | `413 Payload Too Large` |
 | Audio content | Must be decodable with a readable duration | `400 Bad Request` |
-| Account quota | 1000 minutes of audio per month on the free allowance (failed jobs are not counted) | `429 Too Many Requests` |
+| Account quota | 1,000 minutes of audio per account on the free allowance, not reset monthly (failed jobs are not counted) | `429 Too Many Requests` |
 
 Both single-channel (mono) and dual-channel (stereo) audio are accepted; see [Diarisation](#diarisation) below for how channel count affects speaker separation. 
 

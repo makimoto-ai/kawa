@@ -10,7 +10,7 @@ This page gets you from no account to a finished transcript. Use this as a quick
 
 ## 1. Create an account
 
-To begin, create an account at [makimoto.ai](https://makimoto.ai). Every account includes a free monthly allowance of 1,000 minutes of audio.
+To begin, create an account at [makimoto.ai](https://makimoto.ai). Every account includes 1,000 free minutes of audio.
 
 ## 2. Generate an API key
 

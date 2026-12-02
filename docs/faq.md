@@ -20,7 +20,7 @@ The limit is ≤ 10 MB per upload; larger files return `413 Payload Too Large`.
 
 You may check your remaining quota through the developer portal at [makimoto.ai](https://makimoto.ai). 
 
-The free allowance is 1,000 minutes of audio per month.
+The free allowance is 1,000 minutes of audio per account. It is a one-off allowance and does not reset each month.
 
 ### Do failed jobs count against my quota?
 
@@ -42,7 +42,7 @@ The API key is missing, invalid, expired, or revoked. See [Key Lifetime and Rota
 
 ### Why am I getting a `429`?
 
-The account's monthly transcription-minute quota has been exceeded (`QUOTA_EXCEEDED`). The error's `details` carry `limit_minutes`, `used_minutes`, and `file_minutes`, so you don't need a separate call to see how much is remaining. See [How do I check my remaining quota?](#how-do-i-check-my-remaining-quota) above.
+The account's transcription-minute quota (1,000 free minutes per account) has been used up, or this file would take it past the limit (`QUOTA_EXCEEDED`). The error's `details` carry `limit_minutes`, `used_minutes`, and `file_minutes`, so you don't need a separate call to see how much is remaining. See [How do I check my remaining quota?](#how-do-i-check-my-remaining-quota) above.
 
 ### Why am I getting a `415`?
 
