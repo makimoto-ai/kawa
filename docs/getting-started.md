@@ -40,7 +40,7 @@ In short:
 2. `GET /v1/transcriptions/{job_id}` every few seconds until `status` is `succeeded` or `failed`.
 3. Read the transcript from `result`, with speaker labels and segment-level timestamps.
 
-Once a transcription has succeeded, you can derive a summary or a tag set from it the same way: `POST /v1/summarize` or `POST /v1/tag`, then poll the job it returns. See [Summarise or Tag the Transcript](service/walkthrough.md#6-summarise-or-tag-the-transcript) in the Walkthrough.
+Once a transcription has succeeded, you can derive a summary or a tag set from it the same way: `POST /v1/summarize` or `POST /v1/tag`, then poll the job it returns. See [Summarise or Tag the Transcript](service/walkthrough.md#6-summarise-or-tag-the-transcript) in the Walkthrough. To remove personal data from it instead, `POST /v1/redact` answers at once with the redacted text; see [Redact Personal Data](service/walkthrough.md#7-redact-personal-data).
 
 For every endpoint's full request/response detail, see the [API Reference](service/api-reference.md).
 

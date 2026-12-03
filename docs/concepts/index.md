@@ -26,6 +26,12 @@ Once a transcription job has `succeeded`, it can be sent through two further, on
 
 Either endpoint also accepts plain text directly (`transcript_text`), bypassing transcription and the audio pipeline entirely.
 
+## Redaction
+
+[`POST /v1/redact`](../service/api-reference.md#post-v1redact) replaces personal data in a transcript (names, phone numbers, Singapore NRICs and FINs, emails, card numbers and locations) with placeholders such as `[PERSON]`. It takes a succeeded transcription or plain text, like summarisation, but it is not a job: it answers at once with the redacted text, and for a transcription, each segment redacted with its timing.
+
+The original transcript is never stored. A record of each call is kept, with the redacted text, which is deleted after 90 days, as transcripts are. Detection is automatic and can miss items, so the output still needs the same care as the original.
+
 ## Terms used in this documentation
 
 | Term | Meaning |

@@ -75,7 +75,7 @@ Run instructions in [demo/README.md](demo/README.md), the [`KawaClient` referenc
 
 ## 📡 The API
 
-Submit a recording, poll the job, then read the transcript with speaker separation and segment-level timestamps. A succeeded transcription can also be summarised or tagged, or you can skip transcription entirely and post plain text straight to either.
+Submit a recording, poll the job, then read the transcript with speaker separation and segment-level timestamps. A succeeded transcription can also be summarised, tagged or redacted, or you can skip transcription entirely and post plain text straight to any of them.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
@@ -85,6 +85,10 @@ Submit a recording, poll the job, then read the transcript with speaker separati
 | `DELETE` | `/v1/transcriptions/{job_id}` | Remove a job (where supported) |
 | `POST` | `/v1/summarize` | Summarise a transcription or plain text; returns a new job id |
 | `POST` | `/v1/tag` | Tag a transcription or plain text; returns a new job id |
+| `POST` | `/v1/redact` | Replace personal data with placeholders such as `[PERSON]`; answers at once, no job |
+| `GET` | `/v1/redactions` | List the record of each redaction call |
+| `GET` | `/v1/redactions/{redaction_id}` | One record, with its redacted text (kept for 90 days) |
+| `DELETE` | `/v1/redactions/{redaction_id}` | Delete a record and its redacted text |
 
 Authenticate every request with `Authorization: Bearer <api-key>`. Full HTTP contract in [docs/service/authentication.md](docs/service/authentication.md); OpenAPI spec in [docs/openapi.json](docs/openapi.json).
 

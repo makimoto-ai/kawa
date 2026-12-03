@@ -11,6 +11,10 @@ the transcript.
     DELETE /v1/transcriptions/{job_id}   -> remove a job (where supported)
     POST   /v1/summarize                 -> summarise a finished transcription or pasted text
     POST   /v1/tag                       -> tag a finished transcription or pasted text
+    POST   /v1/redact                    -> replace personal data with placeholders, synchronously
+    GET    /v1/redactions                -> list redaction records
+    GET    /v1/redactions/{redaction_id} -> one record, with its redacted text
+    DELETE /v1/redactions/{redaction_id} -> delete a record
 
 Authenticate every request with an API key, created from the dashboard:
 
@@ -35,6 +39,12 @@ and that is the one to poll:
 A transcript you already have as text can be sent instead of a job id:
 
 >>> tags_job = client.create_tags(transcript_text="Agent: How can I help?\\nCustomer: ...")
+
+Redaction is synchronous: there is no job to poll, and the answer carries the
+redacted text straight away.
+
+>>> redaction = client.redact(final.job_id)
+>>> print(redaction.redacted_text)
 """
 
 from __future__ import annotations
@@ -169,6 +179,110 @@ class TagsResult:
                     tags[str(category)] = [str(values)]
         meta = raw.get("meta_data")
         return cls(tags=tags, meta_data=meta if isinstance(meta, dict) else None)
+
+
+@dataclass(frozen=True)
+class RedactedEntity:
+    """One item of personal data that was replaced.
+
+    ``start`` and ``end`` (exclusive) index the *original* transcript, in UTF-16
+    code units as JavaScript counts them, so they match Python string indices
+    only for text without characters outside the Basic Multilingual Plane, such
+    as emoji. The value itself is never returned.
+    """
+
+    type: str
+    start: int
+    end: int
+    score: float | None = None
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> RedactedEntity:
+        score = raw.get("score")
+        return cls(
+            type=str(raw.get("type") or ""),
+            start=int(raw.get("start") or 0),
+            end=int(raw.get("end") or 0),
+            score=float(score) if score is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class Redaction:
+    """The answer to ``POST /v1/redact``.
+
+    ``segments`` is set only when redacting by ``transcription_job_id``: the
+    transcription's segments, redacted, each keeping the time it was spoken.
+    """
+
+    redaction_id: str
+    redacted_text: str
+    entities: list[RedactedEntity] = field(default_factory=list)
+    segments: list[Segment] | None = None
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Redaction:
+        segments = raw.get("segments")
+        return cls(
+            redaction_id=str(raw.get("redaction_id") or ""),
+            redacted_text=str(raw.get("redacted_text") or ""),
+            entities=[RedactedEntity.from_dict(e) for e in raw.get("entities") or [] if isinstance(e, dict)],
+            segments=[Segment.from_dict(s) for s in segments if isinstance(s, dict)] if isinstance(segments, list) else None,
+            raw=raw,
+        )
+
+
+@dataclass(frozen=True)
+class RedactionRecord:
+    """The record of one redaction call, as ``GET /v1/redactions`` lists it.
+
+    The original text is never stored. ``redacted_text`` and ``segments`` come
+    only from ``GET /v1/redactions/{redaction_id}`` (the list leaves them out),
+    and are ``None`` for a failed call and once ``content_expired``: the redacted
+    output is deleted 90 days after the call, or after the upload of the
+    transcription it was made from, and when that transcription is deleted.
+    """
+
+    redaction_id: str
+    status: str
+    source: str | None
+    transcription_job_id: str | None
+    entity_counts: dict[str, int] | None
+    error: dict[str, Any] | None
+    created_at: str
+    content_expired: bool = False
+    redacted_text: str | None = None
+    segments: list[Segment] | None = None
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> RedactionRecord:
+        counts = raw.get("entity_counts")
+        error = raw.get("error")
+        segments = raw.get("redacted_segments")
+        text = raw.get("redacted_text")
+        return cls(
+            redaction_id=str(raw.get("redaction_id") or ""),
+            status=str(raw.get("status") or "unknown"),
+            source=raw.get("source"),
+            transcription_job_id=raw.get("transcription_job_id"),
+            entity_counts={str(k): int(v) for k, v in counts.items()} if isinstance(counts, dict) else None,
+            error=error if isinstance(error, dict) else None,
+            created_at=str(raw.get("created_at") or ""),
+            content_expired=raw.get("content_expired") is True,
+            redacted_text=text if isinstance(text, str) else None,
+            segments=[Segment.from_dict(s) for s in segments if isinstance(s, dict)] if isinstance(segments, list) else None,
+            raw=raw,
+        )
+
+
+@dataclass(frozen=True)
+class RedactionPage:
+    """One page of ``GET /v1/redactions``, the cursor after it, and the total."""
+    records: list[RedactionRecord]
+    next_cursor: str | None = None
+    total: int = 0
 
 
 @dataclass
@@ -424,6 +538,55 @@ class KawaClient:
     def create_tags(self, transcription_job_id: str | None = None, *, transcript_text: str | None = None) -> Job:
         """POST /v1/tag - contact-centre tag set for a transcript."""
         return self.create_postprocessing("tags", transcription_job_id, transcript_text=transcript_text)
+
+    def redact(self, transcription_job_id: str | None = None, *, transcript_text: str | None = None) -> Redaction:
+        """POST /v1/redact - replace personal data with placeholders such as ``[PERSON]``.
+
+        Give exactly one source, as for a summary: one of your own transcriptions
+        that has ``succeeded``, or ``transcript_text`` (at most 100,000
+        characters). Synchronous: the answer is the redacted text, not a job, so
+        there is nothing to poll. Redacting by job id also returns ``segments``.
+
+        ``transcript_text`` is sent as given, untrimmed, so the returned positions
+        index it exactly. In production the edge firewall rejects request bodies
+        over 16 KB, so send a longer transcript by its job id.
+
+        Each call is recorded under ``redaction_id``; the original text is never
+        stored. Beyond the summary errors, ``502`` and ``503`` mean detection
+        failed or is busy, and are worth retrying.
+        """
+        job_id = (transcription_job_id or "").strip()
+        if bool(job_id) == bool((transcript_text or "").strip()):
+            raise ValueError("Give exactly one of a transcription job id or transcript text.")
+        body = {"transcription_job_id": job_id} if job_id else {"transcript_text": transcript_text}
+        return Redaction.from_dict(self._request("POST", "/v1/redact", json=body))
+
+    def list_redactions(self, *, limit: int | None = None, cursor: str | None = None) -> RedactionPage:
+        """GET /v1/redactions - one page of redaction records, newest first.
+
+        Records only: the redacted text is left out to keep pages small. Read one
+        record with ``get_redaction`` for it.
+        """
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if cursor:
+            params["cursor"] = cursor
+        body = self._request("GET", "/v1/redactions", params=params or None)
+        next_cursor = body.get("next_cursor")
+        return RedactionPage(
+            records=[RedactionRecord.from_dict(r) for r in body.get("redactions") or [] if isinstance(r, dict)],
+            next_cursor=str(next_cursor) if next_cursor else None,
+            total=int(body.get("total") or 0),
+        )
+
+    def get_redaction(self, redaction_id: str) -> RedactionRecord:
+        """GET /v1/redactions/{redaction_id} - one record, with its redacted text."""
+        return RedactionRecord.from_dict(self._request("GET", f"/v1/redactions/{redaction_id}"))
+
+    def delete_redaction(self, redaction_id: str) -> dict[str, Any]:
+        """DELETE /v1/redactions/{redaction_id} - delete a record and its redacted text."""
+        return self._request("DELETE", f"/v1/redactions/{redaction_id}")
 
     def poll(
         self,

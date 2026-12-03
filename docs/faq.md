@@ -74,6 +74,20 @@ Yes. Pass `transcript_text` instead of `transcription_job_id` in the request bod
 
 The source transcription hasn't reached `succeeded` yet (`TRANSCRIPTION_NOT_READY`). Poll the transcription until it finishes, then retry. This only applies to the `transcription_job_id` path; a `transcript_text` request has no transcription to wait on.
 
+## Redaction
+
+### Can I remove personal data from a transcript?
+
+Yes. [`POST /v1/redact`](service/api-reference.md#post-v1redact) replaces names, phone numbers, NRICs and FINs, emails, card numbers and locations with placeholders such as `[PERSON]`. Send a succeeded transcription's `transcription_job_id`, or the text as `transcript_text`. It answers at once: there is no job to poll.
+
+### Is the transcript I send for redaction stored?
+
+The original is not. Each call is recorded, and a successful call's record keeps the redacted text for 90 days so you can read it again with [`GET /v1/redactions/{redaction_id}`](service/api-reference.md#get-v1redactionsredaction_id). Deleting the record, or the transcription it was made from, removes the redacted text at once.
+
+### Will redaction catch everything?
+
+No. Detection is automatic and works best on written text; numbers and emails spoken aloud ("nine one two three", "tan dot wei at gmail dot com") are often missed. Dates and times are not redacted. Check the output before relying on it.
+
 ## Listing Jobs
 
 ### How do I page through a large number of jobs?
