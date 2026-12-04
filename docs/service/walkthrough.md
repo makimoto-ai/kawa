@@ -4,7 +4,7 @@ description: A worked curl walkthrough of the Kawa API, from API key to finished
 
 # Walkthrough
 
-*Last updated: 2026-09-16*
+*Last updated: 2026-12-03*
 
 A worked walkthrough from an API key to a finished transcript, using `curl` directly against the HTTP API. See [Authentication](authentication.md) for how API keys work and how to rotate one.
 
@@ -219,3 +219,18 @@ curl -sS "${MAKIMOTO_API_URL}/v1/transcriptions/${MAKIMOTO_SUMMARY_JOB_ID}" \
 ```
 
 Once it succeeds, `type` is `summary` and `result` carries `topic` and `summary` rather than a `transcript` array. `POST /v1/tag` works identically, except the resulting job's `type` is `tags` and `result.tags` holds the category/value pairs the pipeline selected. See [`GET /v1/transcriptions/{job_id}`](api-reference.md#get-v1transcriptionsjob_id) in the API Reference for both result shapes, and [`POST /v1/summarize`](api-reference.md#post-v1summarize) for the full set of postprocessing-specific error codes.
+
+## 7. Redact Personal Data
+
+To share or store a transcript without the personal data in it, redact it with [`POST /v1/redact`](api-reference.md#post-v1redact). Names, phone numbers, NRICs, emails, card numbers and locations are replaced by placeholders such as `[PERSON]`. Unlike summarising, this is synchronous: the answer is the redacted text, with no job to poll.
+
+```bash
+curl -sS -X POST "${MAKIMOTO_API_URL}/v1/redact" \
+  -H "Authorization: Bearer ${MAKIMOTO_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d "{\"transcription_job_id\":\"${MAKIMOTO_JOB_ID}\"}" | jq
+```
+
+Redacting by `transcription_job_id` returns the whole transcript as `redacted_text` and, in `segments`, each segment redacted with the time it was spoken. As with summaries, you can send `transcript_text` instead; in production, request bodies over 16 KB are rejected, so send a longer transcript by its job id.
+
+The original transcript is never stored. Each call is recorded under the `redaction_id` it returns, and the redacted text stays readable with [`GET /v1/redactions/{redaction_id}`](api-reference.md#get-v1redactionsredaction_id) for 90 days. Detection can miss items, so check the output before relying on it.

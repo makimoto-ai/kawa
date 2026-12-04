@@ -23,6 +23,10 @@
     {
       "name": "Postprocessing",
       "description": "Derive a summary or tags from a transcript: either one of your completed transcriptions, or a transcript you supply directly, which need not have come from this API's speech-to-text pipeline."
+    },
+    {
+      "name": "Redaction",
+      "description": "Replace personal data in a transcript with placeholders."
     }
   ],
   "paths": {
@@ -55,11 +59,16 @@
           "Transcriptions"
         ],
         "summary": "Create a transcription job",
-        "description": "Create a transcription from an audio file (**MP3 or WAV only**), sent one of two ways:\n\n- **`multipart/form-data`**: the file in the request itself. The request passes through API Gateway and Lambda, so files above about 4 MB are rejected before they reach this API: use the second way for those.\n- **`application/json`** with an `upload_id`: the file was first sent straight to storage through `POST /v1/uploads` (up to 15 MB). One upload makes at most one job: repeating the request returns that same job with `200`, so a request whose response was lost is safe to send again. A job that failed is not retried this way; upload the file again.\n\nThe job is submitted to the transcription provider and returns immediately with status `processing`; the transcript is delivered asynchronously and retrieved via `GET /v1/transcriptions/{job_id}`.",
+        "description": "Create a transcription from an audio file (**MP3, WAV, M4A or FLAC**, up to 60 minutes), sent one of three ways:\n\n- **`multipart/form-data`**: the file in the request itself. The request passes through API Gateway and Lambda, so files above about 4 MB are rejected before they reach this API: use one of the other ways for those.\n- **`application/json`** with an `upload_id`: the file was first sent straight to storage through `POST /v1/uploads` (up to 15 MB). One upload makes at most one job: repeating the request returns that same job with `200`, so a request whose response was lost is safe to send again. A job that failed is not retried this way; upload the file again.\n- **`application/json`** with an `audio_url`: an HTTPS link to the file (up to 15 MB), such as a presigned link to your own storage, with `audio_auth` if its host needs credentials. The answer is `202` with status `queued` at once, whatever the file's size, and the file is fetched afterwards. If it can't be fetched or used, the job fails with one of the codes listed under `JobError` (`audio_fetch_failed`, `audio_too_large`, `unsupported_audio_format`, `audio_duration_unknown`, `audio_too_long`, `quota_exceeded` or `fetch_timeout`). Send `upload_id` or `audio_url`, not both.\n\nAny way, an `Idempotency-Key` header makes the request safe to repeat: a later request with the same key returns the job the first one created, with `200`, instead of creating and charging for another. That job comes back in its current status, `failed` included, so a retry after a failure needs a new key. Deleting the job frees its key.\n\nThe job is submitted to the transcription provider and returns immediately with status `processing`; the transcript is delivered asynchronously and retrieved via `GET /v1/transcriptions/{job_id}`.",
         "operationId": "createTranscription",
         "security": [
           {
             "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -98,6 +107,9 @@
           },
           "502": {
             "$ref": "#/components/responses/TranscriptionSubmitFailed"
+          },
+          "503": {
+            "$ref": "#/components/responses/AudioFetchUnavailable"
           }
         }
       },
@@ -301,7 +313,7 @@
           "Transcriptions"
         ],
         "summary": "Delete a job",
-        "description": "Removes the source audio from storage immediately and flags the job for scheduled deletion per the retention policy. Once flagged, the job reads as `404` on every route.\n\nAccepts any of the three job types. A summary or tags job has no audio of its own, so for those only the scheduled deletion applies. Deleting a transcription does **not** delete summaries or tags derived from it: delete those by their own `job_id`.",
+        "description": "Removes the source audio from storage immediately and flags the job for deletion. Once flagged, the job reads as `404` on every route, and its content (transcript, summary or tags, and any text sent) is deleted within a day.\n\nAccepts any of the three job types. A summary or tags job has no audio of its own, so for those only the flag and the content deletion apply. Deleting a transcription also deletes every summary and tags job derived from it, since each holds a copy of its transcript: they read as `404` too.",
         "operationId": "deleteTranscription",
         "security": [
           {
@@ -377,8 +389,14 @@
           "409": {
             "$ref": "#/components/responses/TranscriptionNotReady"
           },
+          "410": {
+            "$ref": "#/components/responses/TranscriptionExpired"
+          },
           "422": {
             "$ref": "#/components/responses/TranscriptEmpty"
+          },
+          "429": {
+            "$ref": "#/components/responses/PostprocessingRefused"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -439,14 +457,192 @@
           "409": {
             "$ref": "#/components/responses/TranscriptionNotReady"
           },
+          "410": {
+            "$ref": "#/components/responses/TranscriptionExpired"
+          },
           "422": {
             "$ref": "#/components/responses/TranscriptEmpty"
+          },
+          "429": {
+            "$ref": "#/components/responses/PostprocessingRefused"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
           "502": {
             "$ref": "#/components/responses/ProviderSubmitFailed"
+          }
+        }
+      }
+    },
+    "/v1/redact": {
+      "post": {
+        "tags": [
+          "Redaction"
+        ],
+        "summary": "Redact personal data in a transcript",
+        "description": "Finds personal data in a transcript and returns the text with each item replaced by a placeholder such as `[PERSON]` or `[NRIC]`, plus where each one was. The transcript is either one of your own transcriptions that has already succeeded (`transcription_job_id`, whose flattened text is the same one a summary is given) or text sent directly (`transcript_text`, at most 100,000 characters). Only the first form can return `403`, `409` or `422` `TRANSCRIPT_EMPTY`.\n\nIn production the edge firewall rejects request bodies over 16 KB before they reach the API, so send a longer transcript by its `transcription_job_id`.\n\nSynchronous: there is no job to poll, and the original values are never echoed back, only their positions. The original transcript is never stored. Each call is recorded (when, the source, its length, how many items of each type were found, the outcome) under the `redaction_id` it returns, also in `details.redaction_id` on an error. That covers every answer to an authenticated request except a `500`, which carries only its `requestId`. A successful call's record also keeps the redacted text, readable with `GET /v1/redactions/{redaction_id}` until the end of the retention period (90 days). See `GET /v1/redactions`.\n\nDetected types: `PERSON`, `PHONE`, `NRIC` (Singapore NRIC and FIN), `EMAIL`, `CARD` and `LOCATION`. Dates and times are not redacted. Detection is strongest on written text; spoken numbers and emails in raw speech-to-text output (\"nine one two three\", \"tan dot wei at gmail dot com\") are often missed.",
+        "operationId": "redact",
+        "security": [
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/Redact"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Redacted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRedactRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/RedactNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/TranscriptionNotReady"
+          },
+          "410": {
+            "$ref": "#/components/responses/TranscriptionExpired"
+          },
+          "413": {
+            "$ref": "#/components/responses/RedactBodyTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/RedactUnprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/RedactionFailed"
+          },
+          "503": {
+            "$ref": "#/components/responses/RedactionBusy"
+          }
+        }
+      }
+    },
+    "/v1/redactions": {
+      "get": {
+        "tags": [
+          "Redaction"
+        ],
+        "summary": "List the caller's redaction calls",
+        "description": "Returns the record of each call to `POST /v1/redact`, most recent first: when, the source, its length, how many items of each type were found and the outcome. Not the redacted output, which can be long: read one record with `GET /v1/redactions/{redaction_id}` for it. The original text is never stored. Calls from the dashboard are included. Supports pagination (`limit`/`cursor`) and filtering by `status`, `source`, `created_after` and `redaction_id`, which compose with AND; resend the same filters on every page, as for `GET /v1/transcriptions`.\n\nRedactions are not jobs: they never appear in `GET /v1/transcriptions`.",
+        "operationId": "listRedactions",
+        "security": [
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ListLimit"
+          },
+          {
+            "$ref": "#/components/parameters/ListCursor"
+          },
+          {
+            "$ref": "#/components/parameters/RedactionStatusFilter"
+          },
+          {
+            "$ref": "#/components/parameters/RedactionSourceFilter"
+          },
+          {
+            "$ref": "#/components/parameters/RedactionCreatedAfterFilter"
+          },
+          {
+            "$ref": "#/components/parameters/RedactionIdFilter"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/RedactionListed"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRedactionListRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/redactions/{redaction_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RedactionId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Redaction"
+        ],
+        "summary": "Get a redaction record",
+        "description": "Returns the record of one redaction call with its redacted output, which `GET /v1/redactions` leaves out. The output is null for a failed call and once deleted at the end of the retention period, when `content_expired` is set. A deleted record answers `404`.",
+        "operationId": "getRedaction",
+        "security": [
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/RedactionFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/RedactionNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Redaction"
+        ],
+        "summary": "Delete a redaction record",
+        "description": "Flags the record of one redaction call for deletion, as `DELETE /v1/transcriptions/{job_id}` does a job. Once flagged, it no longer appears in `GET /v1/redactions` and reads as `404` here, so deleting it again answers `404`. The record is removed with its redacted output.",
+        "operationId": "deleteRedaction",
+        "security": [
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Deletion accepted. Empty body."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/RedactionNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           }
         }
       }
@@ -462,6 +658,19 @@
       }
     },
     "parameters": {
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "description": "Makes the request safe to repeat, for example after a timeout. A later request from the same account with the same key returns the job this request created, with `200`, whatever that request's body says. 1 to 255 printable ASCII characters (space to `~`); a new UUID for each job you mean to create works well. The key stays with its job, a failed one included, until the job is deleted; then the key is free to make a new job.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[ -~]+$"
+        },
+        "example": "5f0c9a52-8d3e-4b1f-a6c7-2e9d4b8f1a03"
+      },
       "JobId": {
         "name": "job_id",
         "in": "path",
@@ -471,9 +680,111 @@
           "type": "string",
           "format": "uuid"
         }
+      },
+      "RedactionId": {
+        "name": "redaction_id",
+        "in": "path",
+        "required": true,
+        "description": "The redaction identifier (`redaction_id`), as returned by `POST /v1/redact` or `GET /v1/redactions`.",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "ListLimit": {
+        "name": "limit",
+        "in": "query",
+        "description": "Max items to return. Default 10, max 100 (values above 100 are silently capped, not rejected).",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 10
+        }
+      },
+      "ListCursor": {
+        "name": "cursor",
+        "in": "query",
+        "description": "Opaque pagination cursor from a previous response's `next_cursor`. Omit for the first page. Not meant to be constructed or decoded by clients, its internal shape may change.",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RedactionStatusFilter": {
+        "name": "status",
+        "in": "query",
+        "description": "Only return calls with this outcome.",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed"
+          ]
+        }
+      },
+      "RedactionSourceFilter": {
+        "name": "source",
+        "in": "query",
+        "description": "Only return calls on text sent directly (`text`) or on one of the caller's transcriptions (`transcription`).",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "enum": [
+            "text",
+            "transcription"
+          ]
+        }
+      },
+      "RedactionCreatedAfterFilter": {
+        "name": "created_after",
+        "in": "query",
+        "description": "Only return calls made after this ISO 8601 timestamp.",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "format": "date-time",
+          "example": "2026-06-01T00:00:00Z"
+        }
+      },
+      "RedactionIdFilter": {
+        "name": "redaction_id",
+        "in": "query",
+        "description": "Only return the call with this exact ID. An exact match, not a search: a malformed UUID is rejected with 400.",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
       }
     },
     "requestBodies": {
+      "Redact": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RedactRequest"
+            },
+            "examples": {
+              "fromTranscription": {
+                "summary": "One of your transcriptions",
+                "value": {
+                  "transcription_job_id": "3c6e0b8a-7d2f-4b1e-9a5c-2f8d1e4b7a90"
+                }
+              },
+              "directTranscript": {
+                "summary": "Transcript supplied directly",
+                "value": {
+                  "transcript_text": "Agent: And your name?\nCustomer: Tay Wei Ming, NRIC S9475264G."
+                }
+              }
+            }
+          }
+        }
+      },
       "CreateTranscription": {
         "required": true,
         "content": {
@@ -593,6 +904,15 @@
         }
       }
     },
+    "headers": {
+      "RetryAfter": {
+        "description": "Seconds to wait before trying again.",
+        "schema": {
+          "type": "integer",
+          "example": 60
+        }
+      }
+    },
     "responses": {
       "Unauthorized": {
         "description": "Missing or invalid bearer token.",
@@ -654,6 +974,16 @@
           }
         }
       },
+      "TranscriptionExpired": {
+        "description": "The transcription is older than the retention period (90 days), so its transcript has been deleted (`TRANSCRIPTION_EXPIRED`). Retrying will not succeed; transcribe the audio again, or send the text as `transcript_text`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
       "TranscriptEmpty": {
         "description": "The transcript contains no speech to postprocess.",
         "content": {
@@ -666,6 +996,116 @@
       },
       "ProviderSubmitFailed": {
         "description": "The job was stored but submission to the provider failed. The job is marked `failed` with `error.code` `provider_submit_failed`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Redacted": {
+        "description": "The transcript with its personal data replaced.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RedactResponse"
+            }
+          }
+        }
+      },
+      "BadRedactRequest": {
+        "description": "Body is not valid JSON, no transcript source (or both `transcription_job_id` and `transcript_text`) was given (`MISSING_TRANSCRIPT_SOURCE`, `MULTIPLE_TRANSCRIPT_SOURCES`), `transcription_job_id` refers to a job that is not a transcription (`NOT_A_TRANSCRIPTION`), or `transcript_text` contains an unpaired UTF-16 surrogate, which can't be scanned (`INVALID_TRANSCRIPT_TEXT`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RedactNotFound": {
+        "description": "`JOB_NOT_FOUND`: no job with that `transcription_job_id`, including one that isn't a UUID.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RedactUnprocessable": {
+        "description": "`TRANSCRIPT_TOO_LONG`: the transcript is over 100,000 characters (`details` gives `max_chars` and `chars`). `TRANSCRIPT_EMPTY`: the transcription contains no speech.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RedactionFailed": {
+        "description": "`REDACTION_FAILED`: PII detection failed. Only the failed call's record was stored, so the request can be repeated.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RedactionBusy": {
+        "description": "`REDACTION_BUSY`: detection is at its concurrency limit. Retry shortly.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RedactBodyTooLarge": {
+        "description": "`PAYLOAD_TOO_LARGE`, production only: the edge firewall refused a request body over 16 KB before it reached the API, so nothing was recorded and there is no `redaction_id`. Send a longer transcript by its `transcription_job_id`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RedactionListed": {
+        "description": "The caller's redaction calls, most recent first.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RedactionList"
+            }
+          }
+        }
+      },
+      "RedactionFound": {
+        "description": "The record, with its redacted output.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RedactionDetail"
+            }
+          }
+        }
+      },
+      "BadRedactionListRequest": {
+        "description": "`INVALID_PAGINATION`: `limit` or `cursor` is malformed. `INVALID_FILTER`: a filter has a value it can't take, such as a `redaction_id` that isn't a UUID.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RedactionNotFound": {
+        "description": "`REDACTION_NOT_FOUND`: no redaction record with that `redaction_id`, including one already deleted or one that isn't a UUID.",
         "content": {
           "application/json": {
             "schema": {
@@ -695,7 +1135,7 @@
         }
       },
       "TranscriptionAlreadyCreated": {
-        "description": "This `upload_id` already has its job, from an earlier request. Nothing new is created, and this request's other fields are ignored; the body describes that job in its current status. If that job failed, upload the file again to try once more.",
+        "description": "An earlier request already made this job: one with the same `Idempotency-Key`, or for the same `upload_id`. Nothing new is created, and this request's other fields are ignored; the body describes that job in its current status. If that job failed, trying once more needs a new `Idempotency-Key` and, for an `upload_id`, a new upload.",
         "content": {
           "application/json": {
             "schema": {
@@ -745,7 +1185,7 @@
         }
       },
       "BadAudioUpload": {
-        "description": "No audio file provided (`AUDIO_FILE_MISSING`), the audio's duration could not be determined (`AUDIO_DURATION_UNKNOWN`), `metadata` is not valid JSON (`INVALID_METADATA_JSON`), `language` is not a string of at most 32 characters (`INVALID_LANGUAGE`), `flow_run_id` is present but whitespace-only or doesn't refer to a run the caller owns (`INVALID_FLOW_RUN_ID`), or, for a JSON body, the body is not valid JSON (`INVALID_JSON_BODY`) or has no `upload_id` (`MISSING_UPLOAD_ID`).",
+        "description": "No audio file provided (`AUDIO_FILE_MISSING`), the audio's duration could not be determined (`AUDIO_DURATION_UNKNOWN`), the audio is longer than 60 minutes (`AUDIO_TOO_LONG`, with `details.max_seconds` and `details.audio_seconds`), `metadata` is not valid JSON (`INVALID_METADATA_JSON`), `language` is not a string of at most 32 characters (`INVALID_LANGUAGE`), `flow_run_id` is present but whitespace-only or doesn't refer to a run the caller owns (`INVALID_FLOW_RUN_ID`), the `Idempotency-Key` header is not 1 to 255 printable ASCII characters (`INVALID_IDEMPOTENCY_KEY`), or, for a JSON body, the body is not valid JSON (`INVALID_JSON_BODY`), has neither `upload_id` nor `audio_url` (`MISSING_UPLOAD_ID`), has an `audio_url` that breaks one of its rules (`INVALID_AUDIO_URL`, with the rule as `details.reason`: `not_https`, `has_port`, `has_credentials`, `ip_literal`, `too_long`, `invalid_url`, `blocked_address` or `unresolvable`), has an `audio_auth` that isn't one of its two forms (`INVALID_AUDIO_AUTH`), or has both `upload_id` and `audio_url`, or an `audio_url` and `audio_auth` that together take more than 4,096 bytes as JSON (`INVALID_REQUEST`).",
         "content": {
           "application/json": {
             "schema": {
@@ -776,7 +1216,7 @@
         }
       },
       "UnsupportedAudioFormat": {
-        "description": "Unsupported audio format. Only MP3 and WAV are accepted; `details.allowed_extensions` lists them.",
+        "description": "Unsupported audio format. MP3, WAV, M4A and FLAC are accepted; `details.allowed_extensions` lists them.",
         "content": {
           "application/json": {
             "schema": {
@@ -785,11 +1225,13 @@
             "example": {
               "error": {
                 "code": "UNSUPPORTED_AUDIO_FORMAT",
-                "message": "Unsupported audio format. Only MP3 and WAV are accepted.",
+                "message": "Unsupported audio format. Accepted: MP3, WAV, M4A, FLAC.",
                 "details": {
                   "allowed_extensions": [
                     "mp3",
-                    "wav"
+                    "wav",
+                    "m4a",
+                    "flac"
                   ]
                 }
               },
@@ -799,7 +1241,12 @@
         }
       },
       "QuotaExceeded": {
-        "description": "Accepting this file would take the caller past their transcription minute quota. No job is created. `details` gives `limit_minutes`, `used_minutes` and this file's `file_minutes`. The developer portal shows the same quota.",
+        "description": "No job is created. Either accepting this file would take the caller past their transcription minute quota (`QUOTA_EXCEEDED`, with `limit_minutes`, `used_minutes` and, for a file already received, its `file_minutes`; an `audio_url` request is refused only when no minutes are left, since its length is measured after the fetch; the developer portal shows the same quota), or the account's waiting limit for transcriptions (20 by default) is already reached (`TOO_MANY_JOBS`, with `max_queued_jobs`, and `Retry-After`: try again once some have started). Waiting jobs run a few at a time per account (2 by default). A file sent through `POST /v1/uploads` is kept on `TOO_MANY_JOBS`, so the same `upload_id` can be sent again.",
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/RetryAfter"
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -820,8 +1267,45 @@
           }
         }
       },
+      "PostprocessingRefused": {
+        "description": "No job is created. Either the account's waiting limit for summary and tags jobs (20 by default) is already reached (`TOO_MANY_JOBS`, with `max_queued_jobs`; try again once some have started), or the caller has created the account's monthly allowance of summary and tags jobs (500 by default; `POSTPROCESSING_QUOTA_EXCEEDED`, with `limit`, `used` and `resets_at`). The month is the calendar month in Singapore time; failed jobs don't count towards it, deleted ones do. Waiting jobs run a few at a time per account (2 by default).",
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/RetryAfter"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "POSTPROCESSING_QUOTA_EXCEEDED",
+                "message": "Monthly summary and tags quota exceeded.",
+                "details": {
+                  "limit": 500,
+                  "used": 500,
+                  "resets_at": "2026-11-30T16:00:00.000Z"
+                }
+              },
+              "requestId": "c0ffee00-1234-4abc-8def-0123456789ab"
+            }
+          }
+        }
+      },
       "TranscriptionSubmitFailed": {
         "description": "The job was stored but submission to the transcription provider failed. The job is marked `failed` with `error.code` `provider_submit_failed`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "AudioFetchUnavailable": {
+        "description": "The job for an `audio_url` was stored, but fetching its audio could not be started (`AUDIO_FETCH_UNAVAILABLE`). The job is marked `failed` with `error.code` `audio_fetch_failed`, and its `Idempotency-Key` is freed, so the same request, key included, can be sent again shortly.",
         "content": {
           "application/json": {
             "schema": {
@@ -1017,7 +1501,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Why the job failed. Match on this, not on `message`. New codes may be added; treat an unknown code as a generic failure.\n\n- `invalid_audio`: The audio could not be decoded. Check that the file is a complete recording in a supported audio format, then submit it again.\n- `provider_no_transcript`: The transcription could not be completed. Check that the recording contains speech, then submit it again. If it fails again, report the problem with the job ID.\n- `transcription_timeout`: Transcription took too long and was stopped. Try a shorter recording, or split a long one into parts. If a short recording times out, report the problem with the job ID.\n- `unsupported_language`: The requested language is not supported. Use an ISO 639-1 language code such as `en`, or leave the language out to have it detected.\n- `no_summary`: No summary could be made from this transcript. This is a result, not a fault: retrying the same transcript gives the same answer.\n- `no_tags`: No tags could be found in this transcript. This is a result, not a fault: retrying the same transcript gives the same answer.\n- `provider_postprocessing_failed`: The summary or tags could not be produced. Submit the request again. If it fails again, report the problem with the job ID.\n- `provider_submit_failed`: The job could not be sent for processing. Submit the job again in a few minutes. If it keeps failing, report the problem with the job ID.\n- `queue_timeout`: Job waited too long in the queue without being sent. Submit the job again. If it keeps happening, report the problem with the job ID.\n- `reconciliation_timeout`: Job exceeded the maximum time allowed without a provider callback. Submit the job again. If it keeps happening, report the problem with the job ID."
+            "description": "Why the job failed. Match on this, not on `message`. New codes may be added; treat an unknown code as a generic failure.\n\n- `invalid_audio`: The audio could not be decoded. Check that the file is a complete recording in a supported audio format, then submit it again.\n- `provider_no_transcript`: The transcription could not be completed. Check that the recording contains speech, then submit it again. If it fails again, report the problem with the job ID.\n- `transcription_timeout`: Transcription took too long and was stopped. Try a shorter recording, or split a long one into parts. If a short recording times out, report the problem with the job ID.\n- `unsupported_language`: The requested language is not supported. Use an ISO 639-1 language code such as `en`, or leave the language out to have it detected.\n- `audio_fetch_failed`: The audio could not be fetched from the URL. Check that the URL can be reached over HTTPS from the internet, that a signed link has not expired, and that any credentials sent with it are correct, then submit the job again.\n- `audio_too_large`: The file at the URL is larger than 15 MB. Send a smaller file, for example an MP3 instead of a WAV, or split a long recording into parts.\n- `unsupported_audio_format`: The file at the URL is not MP3, WAV, M4A or FLAC audio. Point the URL at an MP3, WAV, M4A or FLAC file, then submit the job again.\n- `audio_duration_unknown`: The length of the audio at the URL could not be measured. Check that the file is a complete MP3, WAV, M4A or FLAC recording, then submit the job again.\n- `audio_too_long`: The audio at the URL is longer than 60 minutes. Split the recording into parts of 60 minutes or less, then submit each part.\n- `quota_exceeded`: The recording is longer than the transcription minutes left on the account. Check the minutes left in the developer portal, then send a recording that fits within them.\n- `fetch_timeout`: The audio was not fetched from the URL in time. Submit the job again. If it keeps happening, report the problem with the job ID.\n- `no_summary`: No summary could be made from this transcript. This is a result, not a fault: retrying the same transcript gives the same answer.\n- `no_tags`: No tags could be found in this transcript. This is a result, not a fault: retrying the same transcript gives the same answer.\n- `provider_postprocessing_failed`: The summary, tags or topics could not be produced. Submit the request again. If it fails again, report the problem with the job ID.\n- `provider_submit_failed`: The job could not be sent for processing. Submit the job again in a few minutes. If it keeps failing, report the problem with the job ID.\n- `queue_timeout`: Job waited too long in the queue without being sent. Submit the job again. If it keeps happening, report the problem with the job ID.\n- `reconciliation_timeout`: Job exceeded the maximum time allowed without a provider callback. Submit the job again. If it keeps happening, report the problem with the job ID."
           },
           "message": {
             "type": "string",
@@ -1053,14 +1537,50 @@
       },
       "CreateTranscriptionFromUpload": {
         "type": "object",
-        "required": [
-          "upload_id"
-        ],
+        "description": "Names the audio by `upload_id` or by `audio_url`: send one of them, not both.",
         "properties": {
           "upload_id": {
             "type": "string",
             "format": "uuid",
-            "description": "From `POST /v1/uploads`, once its file has been sent."
+            "description": "From `POST /v1/uploads`, once its file has been sent. Required unless `audio_url` is sent."
+          },
+          "audio_url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048,
+            "description": "In place of `upload_id`, with an API key only: an HTTPS link the audio (MP3, WAV, M4A or FLAC, up to 15 MB and 60 minutes) is fetched from once the job is made. Its host must resolve to public addresses only, on the default port, with no credentials in the link (send them in `audio_auth`); at most 2,048 characters once percent-encoded. Up to 3 redirects are followed, each held to the same rules, and credentials go only to the first host. The fetch gives up after 2 minutes. The job's `original_filename` is the link's host and last path segment, never its query.",
+            "example": "https://files.example.com/calls/call-42.mp3"
+          },
+          "audio_auth": {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "description": "Optional, with `audio_url`: how to sign in to its host. `basic` sends `username` and `password` (no control characters, and no colon in the username). `bearer` sends `token` (visible ASCII characters). Held encrypted until the fetch and never stored with the job. `audio_url` and `audio_auth` together must fit in 4,096 bytes as JSON.",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "basic",
+                  "bearer"
+                ]
+              },
+              "username": {
+                "type": "string",
+                "minLength": 1,
+                "description": "With `basic`."
+              },
+              "password": {
+                "type": "string",
+                "description": "With `basic`."
+              },
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[!-~]+$",
+                "description": "With `bearer`."
+              }
+            }
           },
           "language": {
             "type": "string",
@@ -1104,9 +1624,15 @@
               "audio/wav",
               "audio/x-wav",
               "audio/wave",
-              "audio/vnd.wave"
+              "audio/vnd.wave",
+              "audio/mp4",
+              "audio/x-m4a",
+              "audio/m4a",
+              "video/mp4",
+              "audio/flac",
+              "audio/x-flac"
             ],
-            "description": "The file's type. The upload must send this exact `Content-Type`, which `upload.fields` already carries."
+            "description": "The file's type: one of these, optionally with parameters such as `; codecs=...`, which are dropped. The upload must send the `Content-Type` that `upload.fields` carries."
           }
         }
       },
@@ -1199,6 +1725,320 @@
           "received_at": "2026-06-11T19:13:22.366Z"
         }
       },
+      "RedactRequest": {
+        "type": "object",
+        "description": "Exactly one of `transcription_job_id` or `transcript_text` must be given.",
+        "properties": {
+          "transcription_job_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "One of your own transcriptions that has already succeeded."
+          },
+          "transcript_text": {
+            "type": "string",
+            "maxLength": 100000,
+            "description": "A transcript to redact directly. Used as sent, untrimmed, so the returned positions index it exactly."
+          }
+        }
+      },
+      "RedactedEntity": {
+        "type": "object",
+        "required": [
+          "type",
+          "start",
+          "end",
+          "score"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "x-extensible-enum": [
+              "PERSON",
+              "PHONE",
+              "NRIC",
+              "EMAIL",
+              "CARD",
+              "LOCATION"
+            ],
+            "description": "What was found. More types may be added."
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Where it starts in the original transcript, in UTF-16 code units (JavaScript string indices)."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Where it ends, exclusive, in the same units."
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Detection confidence."
+          }
+        }
+      },
+      "RedactResponse": {
+        "type": "object",
+        "required": [
+          "redaction_id",
+          "redacted_text",
+          "entities",
+          "trace_id"
+        ],
+        "properties": {
+          "redaction_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "This call's record, as listed by `GET /v1/redactions`. Not a job: `GET /v1/transcriptions/{job_id}` doesn't know it."
+          },
+          "trace_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "The request's trace, for support; null when tracing is off."
+          },
+          "redacted_text": {
+            "type": "string",
+            "description": "The transcript with each item replaced by `[TYPE]`. Overlapping detections are merged, so no part of either is left showing."
+          },
+          "entities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RedactedEntity"
+            },
+            "description": "What was replaced, in order, with positions in the original transcript. The values themselves are never returned."
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RedactedSegment"
+            },
+            "description": "Only when redacting by `transcription_job_id`: the transcription's segments, redacted, in time order, so each keeps the time it was spoken. The transcript is still scanned as a whole, so context across segments counts; an item that crosses two segments is redacted in both. Empty segments, and a channel that only repeats another, are left out, as they are from `redacted_text`."
+          }
+        },
+        "example": {
+          "redaction_id": "8f14e45f-ceea-4e67-9a3b-1c2d3e4f5a6b",
+          "redacted_text": "Agent: And your name?\nCustomer: [PERSON], NRIC [NRIC].",
+          "entities": [
+            {
+              "type": "PERSON",
+              "start": 32,
+              "end": 44,
+              "score": 0.85
+            },
+            {
+              "type": "NRIC",
+              "start": 51,
+              "end": 60,
+              "score": 0.5
+            }
+          ],
+          "segments": [
+            {
+              "time_start": 0,
+              "time_end": 1.4,
+              "speaker_id": 0,
+              "speaker_alias": "Agent",
+              "text": "And your name?"
+            },
+            {
+              "time_start": 1.9,
+              "time_end": 4.6,
+              "speaker_id": 1,
+              "speaker_alias": "Customer",
+              "text": "[PERSON], NRIC [NRIC]."
+            }
+          ],
+          "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"
+        }
+      },
+      "RedactedSegment": {
+        "type": "object",
+        "required": [
+          "time_start",
+          "time_end",
+          "speaker_id",
+          "speaker_alias",
+          "text"
+        ],
+        "properties": {
+          "time_start": {
+            "type": "number",
+            "description": "Seconds from the start of the audio."
+          },
+          "time_end": {
+            "type": "number",
+            "description": "Seconds from the start of the audio."
+          },
+          "speaker_id": {
+            "type": "integer"
+          },
+          "speaker_alias": {
+            "type": "string",
+            "description": "The provider's speaker alias, redacted as in `redacted_text`; empty when it reported none (mono audio), where `redacted_text` labels the line `Speaker <speaker_id>`."
+          },
+          "text": {
+            "type": "string",
+            "description": "The segment's text, trimmed, with each item replaced by `[TYPE]`."
+          }
+        }
+      },
+      "RedactionRecord": {
+        "type": "object",
+        "description": "The record of one redaction call, as listed. The original text is never stored. The redacted output is kept, and returned by `GET /v1/redactions/{redaction_id}` (see `RedactionDetail`), until the end of the retention period (90 days after the call, or for a transcription, after its upload), or until the transcription it was made from is deleted; the record stays.",
+        "required": [
+          "redaction_id",
+          "source",
+          "transcription_job_id",
+          "status",
+          "chars",
+          "entity_counts",
+          "error",
+          "duration_ms",
+          "request_id",
+          "trace_id",
+          "created_at"
+        ],
+        "properties": {
+          "redaction_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "text",
+              "transcription",
+              null
+            ],
+            "description": "Text sent directly, or one of the caller's transcriptions. Null when the request was rejected before its source was known."
+          },
+          "transcription_job_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "The transcription redacted, when `source` is `transcription`."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed"
+            ]
+          },
+          "chars": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Length of the text scanned, in UTF-16 code units. Null when the call failed before there was text."
+          },
+          "entity_counts": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "How many items of each type were found, such as `{\"PERSON\": 3, \"NRIC\": 1}`. Null for a failed call."
+          },
+          "content_expired": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Present, and `true`, once the redacted output has been deleted, at the end of the retention period or because the transcription it was made from was deleted. In `RedactionDetail`, `redacted_text` and `redacted_segments` are then null."
+          },
+          "error": {
+            "type": "object",
+            "nullable": true,
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "description": "The error the call was answered with, when `status` is `failed`."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "description": "How long the call took."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "The call's `requestId`, as in its response."
+          },
+          "trace_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RedactionDetail": {
+        "description": "One redaction record with its redacted output.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RedactionRecord"
+          },
+          {
+            "type": "object",
+            "required": [
+              "redacted_text",
+              "redacted_segments"
+            ],
+            "properties": {
+              "redacted_text": {
+                "type": "string",
+                "nullable": true,
+                "description": "The redacted output. It may still contain personal data the detector missed. Null for a failed call, and once the output has been deleted (see `content_expired`)."
+              },
+              "redacted_segments": {
+                "type": "array",
+                "nullable": true,
+                "items": {
+                  "$ref": "#/components/schemas/RedactedSegment"
+                },
+                "description": "The redacted transcription segments, when source is transcription. Null for text calls, failed calls, and once the output has been deleted (see `content_expired`)."
+              }
+            }
+          }
+        ]
+      },
+      "RedactionList": {
+        "type": "object",
+        "required": [
+          "redactions",
+          "next_cursor",
+          "total"
+        ],
+        "properties": {
+          "redactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RedactionRecord"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "Pass as `cursor` for the next page; null on the last one."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Records matching the filters, across every page."
+          }
+        }
+      },
       "PostprocessingRequest": {
         "type": "object",
         "description": "Exactly one of `transcription_job_id` or `transcript_text` must be given.",
@@ -1259,7 +2099,9 @@
         "required": [
           "job_id",
           "type",
-          "status"
+          "status",
+          "updated_at",
+          "edited_at"
         ],
         "properties": {
           "job_id": {
@@ -1272,6 +2114,24 @@
           "status": {
             "$ref": "#/components/schemas/JobStatus"
           },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the job last changed."
+          },
+          "edited_at": {
+            "type": "string",
+            "nullable": true,
+            "format": "date-time",
+            "description": "When the job's result was last edited in the Makimoto dashboard, or null if it never has been."
+          },
+          "can_revert": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Present, and `true`, when an edited result can be reverted in the Makimoto dashboard to the one the job first produced. Absent otherwise."
+          },
           "source_job_id": {
             "type": "string",
             "format": "uuid",
@@ -1280,6 +2140,13 @@
           "input_text": {
             "type": "string",
             "description": "The exact text a `summary` or `tags` job sent for processing: the flattened transcript (one `speaker: text` line per turn) when created from `transcription_job_id`, or the trimmed `transcript_text` otherwise. Absent on a `transcription` and on older postprocessing jobs."
+          },
+          "content_expired": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Present, and `true`, once the job's content has been deleted at the end of the retention period: 90 days after upload, counted for a `summary` or `tags` job from the upload of the transcription it was made from, so a recent summary of an old transcription expires with it. `result` and `input_text` are then absent. The job's `status`, `type` and usage are kept."
           },
           "result": {
             "description": "Present when the job has `succeeded`. Which of the three shapes it takes is given by `type`.",
@@ -1331,7 +2198,9 @@
             "$ref": "#/components/schemas/JobStatus"
           },
           "original_filename": {
-            "type": "string"
+            "type": "string",
+            "nullable": true,
+            "description": "The name of the uploaded file. Null for a `summary` or `tags` job, which has no upload of its own, and once the job's content has been deleted at the end of the retention period."
           },
           "language": {
             "type": "string",

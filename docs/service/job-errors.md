@@ -31,7 +31,7 @@ These are errors on a job that was created. A request refused before any job exi
 
 **The audio could not be decoded.**
 
-The file was received but isn't readable audio: it is corrupt, cut short, or not really MP3 or WAV.
+The file was received but isn't readable audio: it is corrupt, cut short, or not really MP3, WAV, M4A or FLAC.
 
 **Next step:** Check that the file is a complete recording in a supported audio format, then submit it again.
 

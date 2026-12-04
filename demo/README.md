@@ -33,7 +33,7 @@ interfaces. Then add an API key in the **Connection** panel (or preload it with
 
 ## What it does
 
-The playground follows the one flow the API is built around, across four tabs:
+The playground follows the one flow the API is built around, across five tabs:
 
 **Transcribe**
 - Pick a bundled sample from the sample folder, or add a recording from your
@@ -49,6 +49,11 @@ The playground follows the one flow the API is built around, across four tabs:
 - Submit it (`POST /v1/summarize` or `POST /v1/tag`) and watch the new job poll to completion, then read the summary or tag set.
 - The job also appears under **Your jobs**, with no source transcription.
 
+**Redaction**
+- Paste a transcript and redact it (`POST /v1/redact`): names, phone numbers, NRICs, emails, card numbers and locations come back as placeholders such as `[PERSON]`, highlighted, with a count of what was found.
+- It answers at once: a redaction is not a job, so there is nothing to poll and it does not appear under **Your jobs**. The answer's `redaction_id` names the record of the call.
+- Production rejects request bodies over 16 KB, so redact a longer transcript from **Your jobs** instead, by its job id.
+
 **Your jobs**
 - A scrollable list on the left shows every job on your account, most recent
   first. Each entry is labelled **Transcription**, **Summary** or **Tags**,
@@ -58,10 +63,12 @@ The playground follows the one flow the API is built around, across four tabs:
   transcription's job id ("from 3f2a9c1b…"); open the job for the full id.
 - The **Job types** badges above the list explain the colours and double as a filter: click one or more to show only those types, and click again to clear. With none selected, every type is shown. Status (succeeded, failed, queued or processing) and date filters sit beneath them.
 - Click a job to open its full detail on the right.
-- Opening a transcription shows the full conversation, with **Summarise** and
-  **Tag** options beneath it. Each creates a new job, appears in the list as
-  it processes, and shows as a result card once complete. Reopening the
-  transcription later still shows these results.
+- Opening a transcription shows the full conversation, with **Summarise**,
+  **Tag** and **Redact** options beneath it. Summarise and Tag each create a
+  new job, appear in the list as it processes, and show as a result card once
+  complete; reopening the transcription later still shows these results.
+  Redact answers straight away with the conversation redacted segment by
+  segment, each line keeping its speaker and time.
 - Opening a summary or tags job shows its result, along with a reference back
   to the transcription it was generated from.
 - Jobs can be deleted where the deployment supports this.
@@ -99,6 +106,10 @@ GET    /v1/transcriptions/{job_id}   -> job status + result when succeeded
 DELETE /v1/transcriptions/{job_id}   -> remove a job (where supported)
 POST   /v1/summarize                 -> summarise a finished transcription or pasted text
 POST   /v1/tag                       -> tag a finished transcription or pasted text
+POST   /v1/redact                    -> replace personal data with placeholders, synchronously
+GET    /v1/redactions                -> list redaction records
+GET    /v1/redactions/{redaction_id} -> one record, with its redacted text
+DELETE /v1/redactions/{redaction_id} -> delete a record
 ```
 
 Construct it with an API key and (optionally) a base URL:
@@ -235,6 +246,34 @@ from, as reported by the API. It is `None` on a transcription, and on a
 postprocessing job created before the API began recording it. Note too that
 `list_transcriptions()` returns all three types and reports `type` for each,
 but not `source_job_id`; postprocessing jobs list without a filename.
+
+### Redact personal data
+
+Redaction takes the same two sources, but it is synchronous: `redact()` returns
+the redacted text itself, not a job, so there is nothing to poll.
+
+```python
+redaction = client.redact(job.job_id)                # POST /v1/redact
+print(redaction.redacted_text)                        # "... [PERSON] ... [NRIC] ..."
+for entity in redaction.entities:
+    print(entity.type, entity.start, entity.end)      # positions in the original
+for segment in redaction.segments or []:             # only when redacting a job
+    print(segment.speaker_alias, segment.time_start, segment.text)
+
+text_only = client.redact(transcript_text="Customer: My name is Tan Wei Ming.")
+```
+
+`transcript_text` is sent untrimmed, so the positions index exactly what you
+passed. In production, request bodies over 16 KB are rejected; send a longer
+transcript by its job id. `502` and `503` mean detection failed or is busy, and
+are worth retrying.
+
+The original text is never stored. Each call is recorded under
+`redaction.redaction_id`; `list_redactions()` pages through the records, and
+`get_redaction()` reads one back with its redacted text, which is kept for 90
+days, then deleted (`record.content_expired` is then `True`).
+`delete_redaction()` removes a record and its text at once. Detection can miss
+items, so check the output before relying on it.
 
 ### Handling errors
 

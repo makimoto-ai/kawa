@@ -4,7 +4,7 @@ description: Every Kawa API endpoint, with request and response formats, error c
 
 # API Reference
 
-*Last updated: 2026-10-13*
+*Last updated: 2026-12-04*
 
 This page serves as a reference for all endpoints available for Kawa services.
 
@@ -90,7 +90,7 @@ Every error response carries this same envelope: a machine-readable `code` and `
 
 | Constraint | Value | Response if exceeded |
 | --- | --- | --- |
-| Formats | MP3 and WAV only | `415 Unsupported Media Type` |
+| Formats | MP3, WAV, M4A and FLAC | `415 Unsupported Media Type` |
 | Maximum file size | 15 MB through [`POST /v1/uploads`](#post-v1uploads); about 4 MB for a file sent in the request itself | `413 Payload Too Large` |
 | Audio content | Must be decodable with a readable duration | `400 Bad Request` |
 | Account quota | 1,000 minutes of audio per account on the free allowance, not reset monthly (failed jobs are not counted) | `429 Too Many Requests` |
@@ -442,6 +442,102 @@ Failure (`422 TRANSCRIPT_EMPTY`), if the source transcription succeeded but had 
 ```
 
 Every error response carries this same envelope: a machine-readable `code` and `message`, plus the same top-level `requestId` as a successful one.
+
+---
+
+::: openapi POST /v1/redact
+
+### Example
+
+Request, redacting text sent directly:
+
+```bash
+curl -sS -X POST "${MAKIMOTO_API_URL}/v1/redact" \
+  -H "Authorization: Bearer ${MAKIMOTO_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{"transcript_text":"Customer: My name is Tan Wei Ming, NRIC S1234567D."}'
+```
+
+Success (`200`). There is no job to poll: the answer is the redacted text.
+
+```json
+{
+  "redaction_id": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8",
+  "redacted_text": "Customer: My name is [PERSON], NRIC [NRIC].",
+  "entities": [
+    { "type": "PERSON", "start": 21, "end": 33, "score": 0.85 },
+    { "type": "NRIC", "start": 40, "end": 49, "score": 0.9 }
+  ],
+  "trace_id": null,
+  "requestId": "a7b8c9d0-e1f2-4345-a6b7-c8d9e0f1a2b3"
+}
+```
+
+`start` and `end` index the transcript you sent, so `Tan Wei Ming` is characters 21 to 33. The values themselves are never returned. Redacting by `transcription_job_id` instead also returns `segments`: the transcription's segments, redacted, each keeping the time it was spoken.
+
+Failure (`503 REDACTION_BUSY`), when detection is at its limit. Retry shortly:
+
+```json
+{
+  "error": {
+    "code": "REDACTION_BUSY",
+    "message": "Redaction is at capacity. Retry shortly.",
+    "details": { "redaction_id": "5f6a7b8c-9d0e-4f1a-b2c3-d4e5f6a7b8c9" }
+  },
+  "requestId": "b8c9d0e1-f2a3-4456-b7c8-d9e0f1a2b3c4"
+}
+```
+
+### What is kept
+
+The original transcript is never stored. Each call is recorded under its `redaction_id`, and a successful call's record keeps the redacted text, which you can read back with `GET /v1/redactions/{redaction_id}`. The redacted text is deleted 90 days after the call, or for a transcription, 90 days after its upload, and as soon as that transcription is deleted. The record itself stays, marked `content_expired`.
+
+Detection is automatic and can miss items, particularly numbers and emails spoken aloud in raw speech-to-text. Check the output before relying on it, and treat redacted text with the same care as the original.
+
+---
+
+::: openapi GET /v1/redactions
+
+Records only: the redacted text is left out so pages stay small. Read one record for it.
+
+---
+
+::: openapi GET /v1/redactions/{redaction_id}
+
+Example `200` response for a successful call:
+
+```json
+{
+  "redaction_id": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8",
+  "source": "text",
+  "transcription_job_id": null,
+  "status": "succeeded",
+  "chars": 50,
+  "entity_counts": { "PERSON": 1, "NRIC": 1 },
+  "error": null,
+  "duration_ms": 812,
+  "request_id": "a7b8c9d0-e1f2-4345-a6b7-c8d9e0f1a2b3",
+  "trace_id": null,
+  "created_at": "2026-12-03T03:00:00.000Z",
+  "redacted_text": "Customer: My name is [PERSON], NRIC [NRIC].",
+  "redacted_segments": null,
+  "requestId": "c9d0e1f2-a3b4-4567-c8d9-e0f1a2b3c4d5"
+}
+```
+
+Once the redacted text has been deleted, `redacted_text` and `redacted_segments` are `null` and `content_expired` is `true`.
+
+---
+
+::: openapi DELETE /v1/redactions/{redaction_id}
+
+Deletes the record and its redacted text at once. Example `202` response:
+
+```json
+{
+  "requestId": "d0e1f2a3-b4c5-4678-d9e0-f1a2b3c4d5e6"
+}
+```
 
 ---
 

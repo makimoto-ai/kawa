@@ -26,6 +26,7 @@ The API contract used here:
     DELETE /v1/transcriptions/{job_id}   -> remove a job (where supported)
     POST   /v1/summarize                 -> summarise a finished transcription or pasted text
     POST   /v1/tag                       -> tag a finished transcription or pasted text
+    POST   /v1/redact                    -> replace personal data with placeholders, synchronously
 
 Authenticate every request with an API key, created from the dashboard:
 
@@ -38,6 +39,7 @@ import base64
 import html
 import json
 import os
+import re
 import shutil
 import wave
 from collections.abc import Iterator
@@ -57,6 +59,7 @@ from kawa_client import (
     Job,
     KawaClient,
     KawaError,
+    Redaction,
     SummaryResult,
     TagsResult,
     TranscriptResult,
@@ -84,6 +87,9 @@ FETCH_PAGE_SIZE = 100
 
 # Longest pasted transcript the Summary and Tagging tabs will send.
 MAX_TRANSCRIPT_CHARS = 200_000
+
+# POST /v1/redact's own limit on transcript_text, lower than the summary's.
+MAX_REDACT_CHARS = 100_000
 
 
 # --------------------------------------------------------------------------- #
@@ -168,6 +174,25 @@ def curl_postprocess_text(api_url: str, dimension: str, transcript: str) -> str:
     return (
         "curl -sS -X POST \\\n"
         f"  {_shell_quote(api_url.rstrip('/') + path)} \\\n"
+        '  -H "Authorization: Bearer $MAKIMOTO_API_KEY" \\\n'
+        "  -H 'Content-Type: application/json' \\\n"
+        f"  -d {_shell_quote(body)}"
+    )
+
+
+def curl_redact(api_url: str, *, source_job_id: str | None = None, transcript: str | None = None) -> str:
+    """POST /v1/redact, by transcription job id or with the text inline.
+
+    The text goes as typed, untrimmed, as the API uses it: the positions it
+    returns index exactly what was sent.
+    """
+    if transcript is not None:
+        body = json.dumps({"transcript_text": transcript or "<transcript>"}, separators=(",", ":"))
+    else:
+        body = json.dumps({"transcription_job_id": source_job_id or "<transcription_job_id>"}, separators=(",", ":"))
+    return (
+        "curl -sS -X POST \\\n"
+        f"  {_shell_quote(api_url.rstrip('/') + '/v1/redact')} \\\n"
         '  -H "Authorization: Bearer $MAKIMOTO_API_KEY" \\\n'
         "  -H 'Content-Type: application/json' \\\n"
         f"  -d {_shell_quote(body)}"
@@ -440,7 +465,7 @@ CSS = f"""
 .mk-endpoint code {{ font-size: 12.5px; color: var(--mk-ink); background: transparent; }}
 .mk-hint {{ color: var(--mk-muted); font-size: 12.5px; margin: 2px 0 10px; }}
 .mk-lede {{ font-size: 20px; font-weight: 650; letter-spacing: -0.01em; margin: 2px 0 4px; color: var(--mk-ink); }}
-.mk-lede-sub {{ color: var(--mk-muted); font-size: 13.5px; max-width: 62ch; margin-bottom: 6px; }}
+.mk-lede-sub {{ color: var(--mk-muted); font-size: 13.5px; margin-bottom: 6px; }}
 
 /* Status pill ---------------------------------------------------------- */
 .mk-status {{ display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; padding: 2px 0; }}
@@ -619,6 +644,18 @@ CSS = f"""
   font-size: 12.5px; font-weight: 500; color: var(--mk-ink);
   background: var(--mk-panel); border: 1px solid var(--mk-line);
   border-radius: 999px; padding: 3px 11px;
+}}
+
+/* Redaction ---------------------------------------------------------- */
+.mk-redacted {{
+  margin: 10px 0 0; font-size: 14px; line-height: 1.6; color: var(--mk-ink);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}}
+.mk-redacted .mk-seg {{ margin-top: 8px; }}
+.mk-redacted .mk-seg small {{ color: var(--mk-muted); font-size: 11.5px; margin-right: 6px; }}
+.mk-ph {{
+  color: var(--mk-code-ink); background: transparent; font-weight: 600;
+  border: 1px solid var(--mk-line); border-radius: 6px; padding: 0 4px;
 }}
 
 .mk-fail {{
@@ -822,6 +859,49 @@ def tags_html(result: TagsResult) -> str:
             f'<div class="mk-chips">{chips}</div></div>'
         )
     return f'<div class="mk-card">{"".join(blocks)}</div>'
+
+
+# A placeholder the API puts in place of an item, such as [PERSON] or [NRIC].
+PLACEHOLDER = re.compile(r"\[(?:PERSON|PHONE|NRIC|EMAIL|CARD|LOCATION)\]")
+
+
+def _with_placeholders(text: str) -> str:
+    """Escape ``text`` and mark each placeholder, so they stand out from the words."""
+    out, last = [], 0
+    for m in PLACEHOLDER.finditer(text):
+        out.append(_esc(text[last:m.start()]))
+        out.append(f'<mark class="mk-ph">{_esc(m.group())}</mark>')
+        last = m.end()
+    out.append(_esc(text[last:]))
+    return "".join(out)
+
+
+def redaction_html(redaction: Redaction) -> str:
+    """What was found, by type, above the redacted text.
+
+    A transcription's segments are shown one per line, each with its speaker and
+    time, because that is what redacting by job id adds; pasted text has none.
+    """
+    counts: dict[str, int] = {}
+    for entity in redaction.entities:
+        counts[entity.type] = counts.get(entity.type, 0) + 1
+    chips = "".join(
+        f'<span class="mk-chip">{_esc(kind)} × {n}</span>' for kind, n in sorted(counts.items(), key=lambda kv: -kv[1])
+    )
+    found = (
+        f'<div class="mk-cat"><small>Found</small><div class="mk-chips">{chips}</div></div>'
+        if chips
+        else '<div class="mk-cat"><small>Found</small><div class="mk-empty">No personal data found.</div></div>'
+    )
+    if redaction.segments:
+        body = "".join(
+            f'<div class="mk-seg"><small>{_esc(s.speaker_alias)} · {_fmt_clock(s.time_start)}</small>'
+            f"{_with_placeholders(s.text)}</div>"
+            for s in redaction.segments
+        )
+    else:
+        body = _with_placeholders(redaction.redacted_text) or "Nothing to redact."
+    return f'<div class="mk-card">{found}<div class="mk-redacted">{body}</div></div>'
 
 
 # The three job types, as the API names them in a job's ``type`` field.
@@ -1203,9 +1283,9 @@ DETAIL_FIELDS = (
     "head", "job_id", "source", "source_note", "status",
     "metrics", "chat", "transcript_visible",
     "result", "result_visible",
-    "actions_visible", "pp_status", "summary", "tags",
+    "actions_visible", "pp_status", "summary", "tags", "redaction",
     "raw", "raw_open",
-    "get_curl", "delete_curl", "summarize_curl", "tag_curl",
+    "get_curl", "delete_curl", "summarize_curl", "tag_curl", "redact_curl",
 )
 
 
@@ -1225,12 +1305,16 @@ def _detail(**overrides: Any) -> tuple[Any, ...]:
         "pp_status": "",
         "summary": "",
         "tags": "",
+        # Not kept between openings: a redaction isn't a job, so the rail can't
+        # list it, and the record is read back from GET /v1/redactions instead.
+        "redaction": "",
         "raw": "",
         "raw_open": gr.update(open=False),
         "get_curl": "",
         "delete_curl": "",
         "summarize_curl": "",
         "tag_curl": "",
+        "redact_curl": "",
     }
     fields.update(overrides)
     return tuple(fields[name] for name in DETAIL_FIELDS)
@@ -1292,6 +1376,7 @@ def open_job(job_id: str, token: str, api_url: str, pairs: dict[str, Any]) -> tu
         "delete_curl": curl_delete(api_url, job_id),
         "summarize_curl": curl_postprocess(api_url, "summary", job_id),
         "tag_curl": curl_postprocess(api_url, "tags", job_id),
+        "redact_curl": curl_redact(api_url, source_job_id=job_id),
     }
     if not job_id:
         return _detail(status=status_pill("Pick a job from the list.", ""), **curls)
@@ -1593,6 +1678,86 @@ def tag_text(
 TEXT_HANDLERS = {"summary": summarize_text, "tags": tag_text}
 
 
+# --------------------------------------------------------------------------- #
+# Redaction  (synchronous: one request, one answer, nothing to poll)
+# --------------------------------------------------------------------------- #
+
+
+def _redact_failure(exc: Exception) -> str:
+    """The status line for a refused redaction, with what to do about it."""
+    if isinstance(exc, KawaError) and exc.status_code in (502, 503):
+        return status_pill(f"Redaction failed: {exc} Try again in a moment.", "bad")
+    if isinstance(exc, KawaError) and exc.status_code == 413:
+        return status_pill(f"Too long for the request: {exc} Send it by transcription job id instead.", "bad")
+    return status_pill(f"Redaction refused: {exc}", "bad")
+
+
+def redact_job(source_job_id: str, token: str, api_url: str) -> tuple[Any, ...]:
+    """POST /v1/redact for the open transcription.
+
+    Returns: (pp_status, redaction, raw, raw_open)
+    """
+    collapsed, expanded = gr.update(open=False), gr.update(open=True)
+    skip = gr.skip()
+    source_job_id = (source_job_id or "").strip()
+    if not (token or "").strip():
+        return status_pill("Add your API key under Connection to sign in.", "bad"), skip, skip, skip
+    if not source_job_id:
+        return status_pill("Open a transcription first.", "bad"), skip, skip, skip
+
+    client = _client(token, api_url)
+    try:
+        redaction = client.redact(source_job_id)
+    except (KawaError, ValueError, requests.RequestException) as exc:
+        return _redact_failure(exc), "", error_dump(exc), expanded
+    return (
+        status_pill(f"Redacted · {len(redaction.entities)} found", "good"),
+        derived_block("Redaction", redaction.redaction_id, redaction_html(redaction)),
+        response_dump(client.last_status, client.last_headers, redaction.raw),
+        collapsed,
+    )
+
+
+def redact_text(transcript: str, token: str, api_url: str) -> tuple[Any, ...]:
+    """POST /v1/redact with pasted text, sent as typed.
+
+    Returns: (status, result, raw, raw_open)
+    """
+    collapsed, expanded = gr.update(open=False), gr.update(open=True)
+    skip = gr.skip()
+    text = transcript or ""
+    if not (token or "").strip():
+        return status_pill("Add your API key under Connection to sign in.", "bad"), skip, skip, skip
+    if not text.strip():
+        return status_pill("Paste a transcript first.", "bad"), skip, skip, skip
+    if len(text) > MAX_REDACT_CHARS:
+        return (
+            status_pill(f"Transcript is {len(text):,} characters; the limit is {MAX_REDACT_CHARS:,}.", "bad"),
+            skip, skip, skip,
+        )
+
+    client = _client(token, api_url)
+    try:
+        redaction = client.redact(transcript_text=text)
+    except (KawaError, ValueError, requests.RequestException) as exc:
+        return _redact_failure(exc), "", error_dump(exc), expanded
+    return (
+        status_pill(f"Redacted · {len(redaction.entities)} found", "good"),
+        derived_block("Redaction", redaction.redaction_id, redaction_html(redaction)),
+        response_dump(client.last_status, client.last_headers, redaction.raw),
+        collapsed,
+    )
+
+
+def redact_count_html(transcript: str) -> str:
+    """Characters that will be sent, against the redact limit. Blank until there is text."""
+    length = len(transcript or "")
+    if not (transcript or "").strip():
+        return ""
+    over = ' style="color: var(--mk-bad)"' if length > MAX_REDACT_CHARS else ""
+    return f'<div class="mk-hint"{over}>{length:,} / {MAX_REDACT_CHARS:,} characters</div>'
+
+
 def delete_transcript(token: str, api_url: str, job_id: str) -> tuple[str, str]:
     job_id = (job_id or "").strip()
     if not job_id:
@@ -1832,10 +1997,10 @@ def build_app() -> gr.Blocks:
                                 interactive=False,
                                 buttons=["copy"],
                                 scale=3,
-                                info="Copy it, or carry it straight over to summarise or tag this call.",
+                                info="Copy it, or carry it straight over to summarise, tag or redact this call.",
                             )
                             transcribe_pp_btn = gr.Button(
-                                "Summarise or tag", variant="secondary", scale=1, min_width=150
+                                "Summarise, tag or redact", variant="secondary", scale=1, min_width=150
                             )
                         with gr.Accordion("{ } Raw response (status, headers, body)", open=False) as transcribe_raw_acc:
                             transcribe_raw = gr.Code(value="", language="json", label="Auto-expands on an error, for debugging")
@@ -1882,6 +2047,45 @@ def build_app() -> gr.Blocks:
                     "text": text_box, "count": count, "button": run_btn, "curl": text_curl,
                     "status": text_status, "result": text_result, "raw": text_raw, "raw_acc": text_raw_acc,
                 }
+
+            # ============================================================= #
+            # Tab — Redaction  (from pasted transcript text; synchronous)
+            # ============================================================= #
+            with gr.Tab("Redaction", id="redaction"):
+                gr.HTML(
+                    '<div class="mk-lede">Replace personal data with placeholders.</div>'
+                    '<div class="mk-lede-sub">Paste a transcript and get it back at once with names, '
+                    "phone numbers, NRICs, emails, card numbers and locations replaced by placeholders "
+                    "such as [PERSON]. The original text is never stored.</div>"
+                )
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=2):
+                        gr.HTML(
+                            '<div class="mk-endpoint"><span class="mk-method post">POST</span>'
+                            "<code>/v1/redact</code></div>"
+                            '<div class="mk-hint">Synchronous: the answer is the redacted text, with no job '
+                            "to poll. Up to 100,000 characters, but production rejects request bodies over "
+                            "16 KB, so redact a longer transcript from Your jobs, by its job id.</div>"
+                        )
+                        redact_box = gr.Textbox(
+                            label="Transcript",
+                            lines=12,
+                            max_lines=24,
+                            placeholder="Agent: May I have your name?\nCustomer: Tan Wei Ming, NRIC S1234567D.",
+                        )
+                        redact_count = gr.HTML(redact_count_html(""))
+                        redact_btn = gr.Button("Redact transcript", variant="primary")
+                        with gr.Accordion("{ } Equivalent curl", open=False):
+                            redact_text_curl = gr.Code(
+                                value=curl_redact(ENV_API_URL, transcript=""),
+                                language="shell",
+                                label="Copy and run from a shell",
+                            )
+                    with gr.Column(scale=3):
+                        redact_status = gr.HTML(status_pill("Ready when you are.", ""))
+                        redact_result = gr.HTML("")
+                        with gr.Accordion("{ } Raw response (status, headers, body)", open=False) as redact_raw_acc:
+                            redact_raw = gr.Code(value="", language="json", label="Auto-expands on an error, for debugging")
 
             # ============================================================= #
             # Tab 4 — Your jobs  (rail on the left, one job's detail on the right)
@@ -2004,16 +2208,20 @@ def build_app() -> gr.Blocks:
                             gr.HTML(
                                 '<div class="mk-endpoint"><span class="mk-method post">POST</span>'
                                 '<code>/v1/summarize</code>'
-                                '<span class="mk-method post">POST</span><code>/v1/tag</code></div>'
-                                '<div class="mk-hint">Each derives a new job from this transcript and '
-                                'appears in the rail on the left.</div>'
+                                '<span class="mk-method post">POST</span><code>/v1/tag</code>'
+                                '<span class="mk-method post">POST</span><code>/v1/redact</code></div>'
+                                '<div class="mk-hint">Summarise and Tag each derive a new job from this '
+                                'transcript, which appears in the rail on the left. Redact answers at once '
+                                'with the transcript redacted segment by segment; it is not a job.</div>'
                             )
                             with gr.Row(equal_height=True):
                                 summarize_btn = gr.Button("Summarise", variant="primary")
                                 tag_btn = gr.Button("Tag", variant="primary")
+                                redact_job_btn = gr.Button("Redact", variant="primary")
                             pp_status = gr.HTML("")
                             derived_summary = gr.HTML("")
                             derived_tags = gr.HTML("")
+                            derived_redaction = gr.HTML("")
 
                         with gr.Accordion("{ } Equivalent curl", open=False):
                             get_curl = gr.Code(value=curl_get(ENV_API_URL, ""), language="shell", label="Fetch job")
@@ -2026,6 +2234,11 @@ def build_app() -> gr.Blocks:
                                 value=curl_postprocess(ENV_API_URL, "tags", ""),
                                 language="shell",
                                 label="Tag it",
+                            )
+                            redact_curl = gr.Code(
+                                value=curl_redact(ENV_API_URL, source_job_id=""),
+                                language="shell",
+                                label="Redact it",
                             )
                         with gr.Accordion("{ } Raw response (status, headers, body)", open=False) as detail_raw_acc:
                             detail_raw = gr.Code(value="", language="json", label="Auto-expands on an error, for debugging")
@@ -2046,9 +2259,9 @@ def build_app() -> gr.Blocks:
             detail_head, detail_job_id, source_box, source_note, detail_status,
             detail_metrics, detail_chat, transcript_group,
             detail_result, result_group,
-            actions_group, pp_status, derived_summary, derived_tags,
+            actions_group, pp_status, derived_summary, derived_tags, derived_redaction,
             detail_raw, detail_raw_acc,
-            get_curl, delete_curl, summarize_curl, tag_curl,
+            get_curl, delete_curl, summarize_curl, tag_curl, redact_curl,
         ]
         assert len(detail_outputs) == len(DETAIL_FIELDS), "detail outputs must match DETAIL_FIELDS"
 
@@ -2134,6 +2347,28 @@ def build_app() -> gr.Blocks:
         pp_inputs = [detail_job_id, token_box, api_url_box, pairs_state, jobs_state]
         summarize_btn.click(summarize, inputs=pp_inputs, outputs=pp_outputs)
         tag_btn.click(tag, inputs=pp_inputs, outputs=pp_outputs)
+        redact_job_btn.click(
+            redact_job,
+            inputs=[detail_job_id, token_box, api_url_box],
+            outputs=[pp_status, derived_redaction, detail_raw, detail_raw_acc],
+        )
+
+        # Redaction tab.
+        redact_box.input(
+            lambda text, api_url: (redact_count_html(text), curl_redact(api_url, transcript=text)),
+            inputs=[redact_box, api_url_box],
+            outputs=[redact_count, redact_text_curl],
+        )
+        api_url_box.change(
+            lambda text, api_url: curl_redact(api_url, transcript=text),
+            inputs=[redact_box, api_url_box],
+            outputs=[redact_text_curl],
+        )
+        redact_btn.click(
+            redact_text,
+            inputs=[redact_box, token_box, api_url_box],
+            outputs=[redact_status, redact_result, redact_raw, redact_raw_acc],
+        )
 
         # Deleting leaves the rail stale, so relist once it has gone through.
         delete_btn.click(
