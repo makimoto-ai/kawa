@@ -13,6 +13,8 @@ For the Python SDK's own release history, see its [CHANGELOG.md](https://github.
 - New `POST /v1/redact` replaces personal data in a transcription or plain text with placeholders such as `[PERSON]`, synchronously; see the [API Reference](service/api-reference.md#post-v1redact). `GET /v1/redactions`, `GET /v1/redactions/{redaction_id}` and `DELETE /v1/redactions/{redaction_id}` list, read and delete the record of each call. The original text is never stored; the redacted text is kept for 90 days.
 - The Gradio playground has a new **Redaction** tab for pasted transcripts, and a **Redact** action on an open transcription in Your Jobs.
 - `KawaClient` (`demo/kawa_client.py`) gained `redact()`, `list_redactions()`, `get_redaction()` and `delete_redaction()`.
+- `POST /v1/transcriptions` accepts M4A and FLAC as well as MP3 and WAV, takes an `audio_url` (with optional `audio_auth`) in place of an upload, and accepts an `Idempotency-Key` header so a request is safe to repeat.
+- Content is deleted 90 days after upload: `GET /v1/transcriptions/{job_id}` then returns `content_expired: true`, and summarising, tagging or redacting an expired transcription answers `410`.
 - A failed job's `error` now includes `next_step` (what to do about it) and `docs_url` (its entry in the new [Job Errors](service/job-errors.md) page).
 - `GET /v1/transcriptions` returns `error` on each failed row, so a list shows why a job failed without fetching it.
 - New error codes: `invalid_audio`, `transcription_timeout` and `unsupported_language`. Error messages are now written in plain words rather than passed on from the processing service.

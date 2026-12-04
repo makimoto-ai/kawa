@@ -4,7 +4,7 @@ description: Every Kawa API endpoint, with request and response formats, error c
 
 # API Reference
 
-*Last updated: 2026-12-03*
+*Last updated: 2026-12-04*
 
 This page serves as a reference for all endpoints available for Kawa services.
 
@@ -90,7 +90,7 @@ Every error response carries this same envelope: a machine-readable `code` and `
 
 | Constraint | Value | Response if exceeded |
 | --- | --- | --- |
-| Formats | MP3 and WAV only | `415 Unsupported Media Type` |
+| Formats | MP3, WAV, M4A and FLAC | `415 Unsupported Media Type` |
 | Maximum file size | 15 MB through [`POST /v1/uploads`](#post-v1uploads); about 4 MB for a file sent in the request itself | `413 Payload Too Large` |
 | Audio content | Must be decodable with a readable duration | `400 Bad Request` |
 | Account quota | 1,000 minutes of audio per account on the free allowance, not reset monthly (failed jobs are not counted) | `429 Too Many Requests` |
