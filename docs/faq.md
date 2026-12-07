@@ -10,11 +10,11 @@ description: "Answers to common questions about Kawa: audio formats, limits, quo
 
 ### What audio formats are supported?
 
-MP3 and WAV only; anything else returns `415 Unsupported Media Type`. See [Supported Audio and Limits](service/api-reference.md#supported-audio-and-limits).
+MP3, WAV, M4A and FLAC; anything else returns `415 Unsupported Media Type`. The file must state its length: an M4A streamed as fragments, as some browsers record, returns `400 AUDIO_DURATION_UNKNOWN`, so save or export it as a regular file first. See [Supported Audio and Limits](service/api-reference.md#supported-audio-and-limits).
 
 ### What's the maximum file size?
 
-The limit is ≤ 10 MB per upload; larger files return `413 Payload Too Large`.
+15 MB per upload, and 60 minutes of audio. A larger file returns `413 Payload Too Large`; a longer recording returns `400 AUDIO_TOO_LONG`.
 
 ### How do I check my remaining quota?
 
@@ -46,7 +46,7 @@ The account's transcription-minute quota (1,000 free minutes per account) has be
 
 ### Why am I getting a `415`?
 
-The uploaded file isn't MP3 or WAV. See [Supported Audio and Limits](service/api-reference.md#supported-audio-and-limits).
+The uploaded file isn't MP3, WAV, M4A or FLAC. See [Supported Audio and Limits](service/api-reference.md#supported-audio-and-limits).
 
 ## Transcripts and Diarisation
 
