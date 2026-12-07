@@ -66,11 +66,11 @@ Succeeded (`200`), once the transcript is ready:
 }
 ```
 
-Failure (`415 UNSUPPORTED_AUDIO_FORMAT`), for example uploading an `.m4a` file:
+Failure (`415 UNSUPPORTED_AUDIO_FORMAT`), for example uploading an `.ogg` file:
 
 ```json
 {
-  "error": { "code": "UNSUPPORTED_AUDIO_FORMAT", "message": "Unsupported audio format. Only MP3 and WAV are accepted." },
+  "error": { "code": "UNSUPPORTED_AUDIO_FORMAT", "message": "Unsupported audio format. Accepted: MP3, WAV, M4A, FLAC." },
   "requestId": "b2c3d4e5-f6a7-4890-b1c2-d3e4f5a6b7c8"
 }
 ```
@@ -92,6 +92,7 @@ Every error response carries this same envelope: a machine-readable `code` and `
 | --- | --- | --- |
 | Formats | MP3, WAV, M4A and FLAC | `415 Unsupported Media Type` |
 | Maximum file size | 15 MB through [`POST /v1/uploads`](#post-v1uploads); about 4 MB for a file sent in the request itself | `413 Payload Too Large` |
+| Maximum duration | 60 minutes | `400 AUDIO_TOO_LONG` |
 | Audio content | Must be decodable with a readable duration | `400 Bad Request` |
 | Account quota | 1,000 minutes of audio per account on the free allowance, not reset monthly (failed jobs are not counted) | `429 Too Many Requests` |
 
@@ -109,10 +110,11 @@ The 15 MB cap is reached at very different durations depending on encoding, so c
 | WAV PCM 16-bit, 8 kHz, stereo | ~8 |
 | WAV PCM 16-bit, 8 kHz, mono | ~16 |
 | MP3 128 kbps | ~16 |
-| MP3 32 kbps | ~65 |
+| MP3 32 kbps | ~65 (over the 60-minute limit) |
+| M4A (AAC) 64 kbps, as phones record | ~32 |
 
 !!! tip
-    For anything longer than a short clip, try using MP3 or downmix WAV to mono to stay under the cap. The repository's `samples-audio/` directory contains ready-to-use test files in the supported formats.
+    For anything longer than a short clip, use M4A or MP3, or downmix WAV to mono, to stay under the cap. The repository's `samples-audio/` directory contains ready-to-use test files in the supported formats.
 
 ### Diarisation
 
