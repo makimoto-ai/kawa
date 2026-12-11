@@ -147,7 +147,7 @@ Success (`201`):
 {
   "upload_id": "5b0e7c2a-3f4d-4e8a-9b1c-2d3e4f5a6b7c",
   "upload": {
-    "url": "https://example-audio-bucket.s3.ap-southeast-1.amazonaws.com/",
+    "url": "https://example-audio-bucket.s3.amazonaws.com/",
     "fields": {
       "Content-Type": "audio/mpeg",
       "key": "audio/.../5b0e7c2a-3f4d-4e8a-9b1c-2d3e4f5a6b7c.mp3",
