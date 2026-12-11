@@ -3,12 +3,12 @@
   "info": {
     "title": "Makimoto Transcription API",
     "version": "1.0.0",
-    "description": "Batched, server-side audio transcription. Upload an audio file, poll the job, and fetch the transcript once it is ready. Mirrors the Toku Transcribe contract.\n\nSummaries and tags are derived from a transcription that has already succeeded: `POST /v1/summarize` and `POST /v1/tag` each create a job of their own, polled on the same `GET /v1/transcriptions/{job_id}` route.\n\nThe provider callbacks (`POST /v1/transcriptions/{job_id}/result`, `POST /v1/summaries/{job_id}/result`, `POST /v1/tags/{job_id}/result`) are intentionally not documented here — they are inbound webhooks from the providers, not client-facing endpoints."
+    "description": "Batched, server-side audio transcription. Upload an audio file, poll the job, and fetch the transcript once it is ready.\n\nSummaries and tags are derived from a transcription that has already succeeded: `POST /v1/summarize` and `POST /v1/tag` each create a job of their own, polled on the same `GET /v1/transcriptions/{job_id}` route.\n\nThe provider callbacks (`POST /v1/transcriptions/{job_id}/result`, `POST /v1/summaries/{job_id}/result`, `POST /v1/tags/{job_id}/result`) are intentionally not documented here — they are inbound webhooks from the providers, not client-facing endpoints."
   },
   "servers": [
     {
       "url": "https://api.makimoto.ai",
-      "description": "Production API (custom domain fronting CloudFront + WAF). All requests must go through this host — the raw API Gateway URL rejects requests without the CloudFront-injected x-origin-verify header."
+      "description": "Production API."
     }
   ],
   "tags": [
@@ -59,7 +59,7 @@
           "Transcriptions"
         ],
         "summary": "Create a transcription job",
-        "description": "Create a transcription from an audio file (**MP3, WAV, M4A or FLAC**, up to 60 minutes), sent one of three ways:\n\n- **`multipart/form-data`**: the file in the request itself. The request passes through API Gateway and Lambda, so files above about 4 MB are rejected before they reach this API: use one of the other ways for those.\n- **`application/json`** with an `upload_id`: the file was first sent straight to storage through `POST /v1/uploads` (up to 15 MB). One upload makes at most one job: repeating the request returns that same job with `200`, so a request whose response was lost is safe to send again. A job that failed is not retried this way; upload the file again.\n- **`application/json`** with an `audio_url`: an HTTPS link to the file (up to 15 MB), such as a presigned link to your own storage, with `audio_auth` if its host needs credentials. The answer is `202` with status `queued` at once, whatever the file's size, and the file is fetched afterwards. If it can't be fetched or used, the job fails with one of the codes listed under `JobError` (`audio_fetch_failed`, `audio_too_large`, `unsupported_audio_format`, `audio_duration_unknown`, `audio_too_long`, `quota_exceeded` or `fetch_timeout`). Send `upload_id` or `audio_url`, not both.\n\nAny way, an `Idempotency-Key` header makes the request safe to repeat: a later request with the same key returns the job the first one created, with `200`, instead of creating and charging for another. That job comes back in its current status, `failed` included, so a retry after a failure needs a new key. Deleting the job frees its key.\n\nThe job is submitted to the transcription provider and returns immediately with status `processing`; the transcript is delivered asynchronously and retrieved via `GET /v1/transcriptions/{job_id}`.",
+        "description": "Create a transcription from an audio file (**MP3, WAV, M4A or FLAC**, up to 60 minutes), sent one of three ways:\n\n- **`multipart/form-data`**: the file in the request itself. Files above about 4 MB are rejected this way: use one of the other ways for those.\n- **`application/json`** with an `upload_id`: the file was first sent straight to storage through `POST /v1/uploads` (up to 15 MB). One upload makes at most one job: repeating the request returns that same job with `200`, so a request whose response was lost is safe to send again. A job that failed is not retried this way; upload the file again.\n- **`application/json`** with an `audio_url`: an HTTPS link to the file (up to 15 MB), such as a presigned link to your own storage, with `audio_auth` if its host needs credentials. The answer is `202` with status `queued` at once, whatever the file's size, and the file is fetched afterwards. If it can't be fetched or used, the job fails with one of the codes listed under `JobError` (`audio_fetch_failed`, `audio_too_large`, `unsupported_audio_format`, `audio_duration_unknown`, `audio_too_long`, `quota_exceeded` or `fetch_timeout`). Send `upload_id` or `audio_url`, not both.\n\nAny way, an `Idempotency-Key` header makes the request safe to repeat: a later request with the same key returns the job the first one created, with `200`, instead of creating and charging for another. That job comes back in its current status, `failed` included, so a retry after a failure needs a new key. Deleting the job frees its key.\n\nThe job is submitted to the transcription provider and returns immediately with status `processing`; the transcript is delivered asynchronously and retrieved via `GET /v1/transcriptions/{job_id}`.",
         "operationId": "createTranscription",
         "security": [
           {
@@ -798,7 +798,7 @@
                 "file": {
                   "type": "string",
                   "format": "binary",
-                  "description": "Audio file to transcribe. Above about 4 MB the gateway rejects the request: use `POST /v1/uploads` for those (up to 15 MB)."
+                  "description": "Audio file to transcribe. Above about 4 MB the request is rejected: use `POST /v1/uploads` for those (up to 15 MB)."
                 },
                 "language": {
                   "type": "string",
@@ -1195,7 +1195,7 @@
         }
       },
       "FileTooLarge": {
-        "description": "File exceeds the 15 MB limit (a multipart request is rejected by the gateway above about 4 MB, before this check; use an upload for larger files). `details` gives `max_bytes` and the upload's `size_bytes`.",
+        "description": "File exceeds the 15 MB limit (a multipart request above about 4 MB is rejected before this check; use an upload for larger files). `details` gives `max_bytes` and the upload's `size_bytes`.",
         "content": {
           "application/json": {
             "schema": {
@@ -1682,7 +1682,7 @@
         "example": {
           "upload_id": "5b0e7c2a-3f4d-4e8a-9b1c-2d3e4f5a6b7c",
           "upload": {
-            "url": "https://example-audio-bucket.s3.ap-southeast-1.amazonaws.com/",
+            "url": "https://example-audio-bucket.s3.amazonaws.com/",
             "fields": {
               "Content-Type": "audio/mpeg",
               "bucket": "example-audio-bucket",
