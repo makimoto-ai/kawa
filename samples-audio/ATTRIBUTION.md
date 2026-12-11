@@ -1,8 +1,6 @@
 # Sample audio attribution
 
-Third-party test files in this directory and their provenance. Files originating
-from Toku's own platform (for example the `06b07229-…` call recordings) are not
-listed here.
+Third-party test files in this directory and their provenance.
 
 ## jackhammer.wav, harvard.wav
 
